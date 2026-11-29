@@ -239,7 +239,7 @@ The old `envs/` folder has been removed. `.env` files are gitignored so they are
   - Container: `gps-landing-page`
   - Static file: `projects/gps/landing-page/index.html`
   - Private host port: `127.0.0.1:9300` (container port `80`)
-- **Run/deploy:** `bash ./projects/gps/run_gps.sh deploy` (plain invocation defaults to `deploy`).
+- **Run/deploy:** `bash ./projects/gps/run_gps.sh deploy` (plain invocation defaults to `deploy`). Application roles are health-checked first, then `gps-edge` is force-recreated so its Nginx upstream DNS cannot retain stale container IPs; the final host-level health probe retries for up to two minutes and prints edge logs on failure.
 - **Operations:** `status`, `logs [service...]`, `rollback`, and destructive `cleanup-mqtt` subcommands are documented in `projects/gps/README.md`.
 - **Routes:**
   - Dashboard: `https://amjad.cloud/gps` and `https://gps-dashboard.amjad.cloud`
@@ -365,7 +365,7 @@ GPS backend edge port `3100`, Mobile port `9200`, and Landing Page port `9300` a
 
 ### Rollback
 
-- No automated rollback. To revert, pull and run the previous image tag manually or use `docker compose down && docker image tag ... && docker compose up -d`.
+- GPS has an automatic backend rollback: it locally tags the previously running image and restores it when bootstrap, container health, or the final edge health probe fails. Other projects have no automated rollback; revert them by pulling and running the previous image tag manually.
 
 ---
 

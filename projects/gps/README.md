@@ -23,6 +23,12 @@ rollback, pulls `backend:main`, runs the one-shot bootstrap migration, starts th
 split services, and waits for health checks. A backend failure triggers an
 automatic rollback.
 
+The application roles start and become healthy before the `gps-edge` Nginx
+container is force-recreated. This is intentional: Nginx resolves Docker service
+names at startup, so recreating the edge prevents it from retaining an old API
+container IP after an image update. The final end-to-end `/health` probe retries
+for up to two minutes and prints the edge logs if it still fails.
+
 The first deployment can roll back to the legacy monolith through
 `docker-compose.legacy.yml`. Later deployments roll back to the preceding split
 image. The rollback image is local and must not be pruned until the release is
