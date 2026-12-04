@@ -12,4 +12,4 @@ PROJECT_ROOT="$SCRIPT_DIR"
 COMPOSE_FILE="$PROJECT_ROOT/docker-compose.yml"
 docker compose -f "$COMPOSE_FILE" up -d
 
-echo "✅ map-trips is running!"
+echo "✅ Monitoring stack is running!"
