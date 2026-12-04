@@ -20,6 +20,7 @@ declare -a SERVICES=(
   "source_safe|Source Safe|projects/source-safe/run_source_safe.sh"
   "map_trips|Map Trips|projects/map-trips/run_map_trips.sh"
   "nginx|Nginx setup|nginx/setup_nginx.sh"
+  "monitoring|Monitoring stack|projects/monitoring/setup_monitoring.sh"
 )
 
 # ---------- Store decisions ----------
@@ -31,6 +32,7 @@ RUN_YORK=false
 RUN_SOURCE_SAFE=false
 RUN_NGINX=false
 RUN_MAP_TRIPS=false
+RUN_MONITORING=false
 
 # ---------- Menu helpers ----------
 show_main_menu() {
@@ -79,6 +81,7 @@ set_service_flag() {
     source_safe) RUN_SOURCE_SAFE=true ;;
     map_trips)   RUN_MAP_TRIPS=true ;;
     nginx)       RUN_NGINX=true ;;
+    monitoring)  RUN_MONITORING=true ;;
   esac
 }
 
@@ -101,6 +104,7 @@ case "$MAIN_CHOICE" in
     RUN_SOURCE_SAFE=true
     RUN_NGINX=true
     RUN_MAP_TRIPS=true
+    RUN_MONITORING=true
     ;;
   2)
     show_service_menu "update"
@@ -226,6 +230,11 @@ fi
 if $RUN_NGINX; then
   echo "➡️ Setting up Nginx"
   bash ./nginx/setup_nginx.sh
+fi
+
+if $RUN_MONITORING; then
+  echo "➡️ Setting up Monitoring"
+  bash ./projects/monitoring/setup_monitoring.sh
 fi
 
 echo ""
