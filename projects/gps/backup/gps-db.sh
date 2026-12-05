@@ -127,9 +127,51 @@ prepare_state() {
   NEW_DATABASE_CREATED=false
 }
 
-gps_log() {
-  printf '%s command=%s phase=%s id=%s %s\n' "$(date -u +%FT%TZ)" "$COMMAND" "$PHASE" "${BACKUP_ID:-none}" "$*" | tee -a "$LOG_FILE" >&2
+# Human-readable stderr; stdout remains reserved for command results.
+gps_ui() {
+  local color=$1 symbol=$2; shift 2
+  if [[ -t 2 && -z ${NO_COLOR:-} && ${TERM:-dumb} != dumb ]]; then
+    printf '\033[%sm%s\033[0m %s\n' "$color" "$symbol" "$*" >&2
+  else
+    printf '%s %s\n' "$symbol" "$*" >&2
+  fi
 }
+
+gps_size() {
+  awk -v n="$1" 'BEGIN {printf "%.1f MiB", n/1048576}'
+}
+
+gps_log() {
+  local message="$*"
+  printf '%s command=%s phase=%s id=%s %s\n' "$(date -u +%FT%TZ)" "$COMMAND" "$PHASE" "${BACKUP_ID:-none}" "$message" >> "$LOG_FILE"
+  case "$message" in
+    event=start) gps_ui 36 '▶' "Weenha database | $COMMAND | $(date -u +%FT%TZ)" ;;
+    event=encrypted*) gps_ui 32 '✓' "Dump encrypted | $(gps_size "${message##*bytes=}")" ;;
+    event=uploaded*) gps_ui 32 '✓' "Backup published | $(gps_size "${message##*bytes=}") | $BACKUP_ID" ;;
+    event=restored*) gps_ui 32 '✓' "Database restored | ${message#*database=}" ;;
+    result=0*) gps_ui 32 '✓' "Completed | $((SECONDS - STARTED))s" ;;
+    result=*) gps_ui 31 '✗' "Failed during $PHASE | $message" ;;
+    *) gps_ui 36 '•' "$PHASE | $message" ;;
+  esac
+}
+
+# AWS CLI's native progress is intentionally sent to stderr, including over SSH.
+# Keep scheduled jobs quiet; opt in with GPS_BACKUP_PROGRESS=1.
+gps_transfer() {
+  local direction=$1 bytes=$2 started=$SECONDS; shift 2
+  local -a options=(--progress-frequency 1)
+  if [[ ${GPS_BACKUP_PROGRESS:-auto} == 0 || ( ${GPS_BACKUP_PROGRESS:-auto} == auto && ! -t 2 ) ]]; then
+    options+=(--only-show-errors)
+  fi
+  gps_log "event=transfer_start direction=$direction bytes=$bytes"
+  gps_ui 36 '↕' "$direction | $(gps_size "$bytes")"
+  gps_r2 s3 cp "$@" "${options[@]}" >&2
+  local elapsed=$((SECONDS - started)) rate
+  rate=$(awk -v b="$bytes" -v t="$elapsed" 'BEGIN {if(t>0) printf "%.2f MiB/s",b/1048576/t; else printf "<1s"}')
+  gps_log "event=transfer_complete direction=$direction bytes=$bytes duration_seconds=$elapsed"
+  gps_ui 32 '✓' "$direction complete | ${elapsed}s | $rate"
+}
+
 finish() {
   local result=$?
   trap - EXIT
@@ -187,10 +229,11 @@ upload_pending() {
   size=$(jq -r .bytes "$pending.json")
   hash=$(jq -r .sha256 "$pending.json")
   PHASE=upload
-  gps_r2 s3 cp "$pending.dump.age" "s3://$R2_BUCKET/$R2_PREFIX/$BACKUP_ID.dump.age" \
-    --storage-class STANDARD --metadata "sha256=$hash" --only-show-errors
+  gps_transfer Upload "$size" "$pending.dump.age" "s3://$R2_BUCKET/$R2_PREFIX/$BACKUP_ID.dump.age" \
+    --storage-class STANDARD --metadata "sha256=$hash"
   remote_head=$(gps_r2 s3api head-object --bucket "$R2_BUCKET" --key "$R2_PREFIX/$BACKUP_ID.dump.age" --output json)
   jq -e --arg sha "$hash" --argjson bytes "$size" '.ContentLength == $bytes and .Metadata.sha256 == $sha' <<< "$remote_head" >/dev/null || gps_die 'Remote object metadata verification failed'
+  gps_log "event=remote_metadata_verified"
   # Commit marker is uploaded last. Readers never choose unfinished uploads.
   gps_r2 s3 cp "$pending.json" "s3://$R2_BUCKET/$R2_PREFIX/$BACKUP_ID.json" --content-type application/json --only-show-errors
   cp "$pending.json" "$STATE_DIR/last-success.json.tmp"
@@ -230,6 +273,7 @@ create_backup() {
   pending="$STATE_DIR/pending/$BACKUP_ID"
   snapshot_time=$(date +%s)
   PHASE=dump
+  gps_log "event=creating_encrypted_dump"
   # RLIMIT_FSIZE bounds encrypted disk usage. pipefail catches partial dumps,
   # encryption failure, timeout and quota failure; none can publish a marker.
   if ! (ulimit -f "$((remaining_mb * 1024))"; gps_pg_dump | age -r "$AGE_RECIPIENT" > "$pending.partial"); then
@@ -254,6 +298,7 @@ create_backup() {
 restore_backup() {
   gps_require docker age
   gps_check_local_target
+  gps_log "event=local_target_verified"
   gps_private_file "${AGE_IDENTITY_FILE:?Set AGE_IDENTITY_FILE in client config}"
   new_work_dir
   fetch_manifest
@@ -265,14 +310,17 @@ restore_backup() {
   size=$(jq -r .bytes "$WORK_DIR/manifest.json")
   check_space "$((size * 2 / 1048576 + MIN_FREE_MB + 1))"
   PHASE=download
-  gps_r2 s3 cp "s3://$R2_BUCKET/$R2_PREFIX/$BACKUP_ID.dump.age" "$WORK_DIR/backup.dump.age" --only-show-errors
+  gps_transfer Download "$size" "s3://$R2_BUCKET/$R2_PREFIX/$BACKUP_ID.dump.age" "$WORK_DIR/backup.dump.age"
   gps_verify_file "$WORK_DIR/backup.dump.age" "$WORK_DIR/manifest.json"
+  gps_log "event=checksum_verified"
   PHASE=decrypt
+  gps_log "event=decrypting"
   # Fully verify authenticated decryption BEFORE starting any SQL restore.
   age -d -i "$AGE_IDENTITY_FILE" -o "$WORK_DIR/backup.dump" "$WORK_DIR/backup.dump.age"
   gps_local_docker exec -i "$LOCAL_POSTGRES_CONTAINER" pg_restore --list < "$WORK_DIR/backup.dump" >/dev/null
   [[ -n "$DATABASE_NAME" ]] || DATABASE_NAME="gps_restore_$(date -u +%Y%m%d_%H%M%S)_${BACKUP_ID:17:8}"
   PHASE=restore
+  gps_log "event=restoring database=$DATABASE_NAME"
   # createdb fails if the name already exists. Never use --clean/--create on the
   # archive (which could contain the production database name).
   gps_local_docker exec "$LOCAL_POSTGRES_CONTAINER" sh -c 'exec timeout 30 createdb -w -U "$POSTGRES_USER" --template=template0 "$1"' sh "$DATABASE_NAME"
@@ -350,9 +398,12 @@ case "$COMMAND" in
     [[ ${SSH_TARGET:-} =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$ ]] || gps_die 'Set SSH_TARGET to a host alias from ~/.ssh/config'
     [[ ${REMOTE_BACKUP_SCRIPT:-} =~ ^/[a-zA-Z0-9_./-]+$ && "$REMOTE_BACKUP_SCRIPT" != *..* ]] || gps_die 'REMOTE_BACKUP_SCRIPT must be an absolute path without spaces'
     PHASE=remote_backup
+    gps_log "event=requesting_fresh_backup"
+    local_progress=0
+    if [[ ${GPS_BACKUP_PROGRESS:-auto} == 1 || ( ${GPS_BACKUP_PROGRESS:-auto} == auto && -t 2 ) ]]; then local_progress=1; fi
     # SSH stdout contains ONLY the ID; logs go to stderr. No disabling host key checks.
     BACKUP_ID=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
-      "$SSH_TARGET" "bash '$REMOTE_BACKUP_SCRIPT' backup")
+      "$SSH_TARGET" "GPS_BACKUP_PROGRESS=$local_progress bash '$REMOTE_BACKUP_SCRIPT' backup")
     gps_valid_id "$BACKUP_ID" || gps_die 'SSH did not return a single completed backup ID; use list to inspect remote completion'
     restore_backup ;;
   lifecycle) lifecycle ;;
