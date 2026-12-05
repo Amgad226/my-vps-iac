@@ -8,6 +8,10 @@ BACKEND_COMPOSE_FILE="$BACKEND_DIR/docker-compose.yml"
 LEGACY_COMPOSE_FILE="$BACKEND_DIR/docker-compose.legacy.yml"
 BACKEND_IMAGE="registry.gitlab.com/amgad226/gps-backend/backend:main"
 
+# Shared PostgreSQL dump primitive and lock; no R2 dependencies for deployment.
+# shellcheck source=projects/gps/backup/lib.sh
+source "$SCRIPT_DIR/backup/lib.sh"
+
 REAL_USER="${SUDO_USER:-$USER}"
 if [ "$REAL_USER" = "root" ]; then
   REAL_USER="admin"
@@ -18,7 +22,7 @@ BACKUP_ROOT="/home/$REAL_USER/backups/gps"
 ROLLBACK_STATE_FILE="$BACKUP_ROOT/latest-rollback.env"
 COMMAND="${1:-deploy}"
 ROLLBACK_AVAILABLE=false
-BACKEND_RUNTIME_SERVICES=(
+BACKEND_APPLICATION_SERVICES=(
   api
   realtime
   device-gateway
@@ -29,7 +33,6 @@ BACKEND_RUNTIME_SERVICES=(
   scheduler-worker
   messaging-gateway
   demo-simulator
-  edge
 )
 
 backend_compose() {
@@ -127,6 +130,24 @@ wait_for_running() {
   return 1
 }
 
+wait_for_http_health() {
+  local url="$1"
+  local timeout_seconds="${2:-120}"
+  local deadline=$((SECONDS + timeout_seconds))
+  local status=""
+
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 10 "$url" 2>/dev/null || true)
+    if [ "$status" = "200" ]; then
+      return 0
+    fi
+    sleep 3
+  done
+
+  echo "❌ Timed out waiting for $url (last HTTP status: ${status:-unreachable})"
+  return 1
+}
+
 create_runtime_backup() {
   local timestamp
   timestamp=$(date -u +%Y%m%dT%H%M%SZ)
@@ -138,7 +159,7 @@ create_runtime_backup() {
 
   if container_running gps-postgres; then
     echo "📦 Creating PostgreSQL backup..."
-    docker exec gps-postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$backup_dir/postgres.dump"
+    (umask 077; gps_pg_dump > "$backup_dir/postgres.dump")
     test -s "$backup_dir/postgres.dump"
     docker exec -i gps-postgres pg_restore --list < "$backup_dir/postgres.dump" >/dev/null
   fi
@@ -211,7 +232,6 @@ verify_split_backend() {
     gps-history-worker
     gps-scheduler-worker
     gps-messaging-gateway
-    gps-edge
   )
 
   local container
@@ -219,7 +239,15 @@ verify_split_backend() {
     wait_for_health "$container" 240 || return 1
   done
   wait_for_running gps-demo-simulator 120 || return 1
-  curl --fail --silent --show-error --max-time 10 http://127.0.0.1:3100/health >/dev/null || return 1
+
+  # Nginx resolves Docker service names when it starts. Recreate only the edge
+  # after its upstreams are healthy so it cannot retain their previous IPs.
+  backend_compose up -d --no-deps --force-recreate edge || return 1
+  if ! wait_for_health gps-edge 120 || ! wait_for_http_health http://127.0.0.1:3100/health 120; then
+    echo "== gps-edge diagnostics =="
+    docker logs --tail 50 gps-edge 2>&1 || true
+    return 1
+  fi
 }
 
 remove_public_api_firewall_rule() {
@@ -253,10 +281,10 @@ deploy_backend_release() {
   wait_for_health gps-postgres 180 || return 1
   wait_for_health gps-redis 180 || return 1
   run_bootstrap || return 1
-  backend_compose up -d "${BACKEND_RUNTIME_SERVICES[@]}" || return 1
+  backend_compose up -d "${BACKEND_APPLICATION_SERVICES[@]}" || return 1
   verify_split_backend || return 1
 
-  backend_compose up -d --remove-orphans "${BACKEND_RUNTIME_SERVICES[@]}" || return 1
+  backend_compose up -d --remove-orphans "${BACKEND_APPLICATION_SERVICES[@]}" edge || return 1
   if container_exists gps-mqtt-broker; then
     docker rm -f gps-mqtt-broker >/dev/null || return 1
   fi
@@ -286,13 +314,13 @@ rollback_backend() {
   if [ "$rollback_mode" = "legacy" ]; then
     legacy_compose up -d || return 1
     wait_for_running gps-backend 180 || return 1
-    curl --fail --silent --show-error --max-time 10 http://127.0.0.1:3100/health >/dev/null || return 1
+    wait_for_http_health http://127.0.0.1:3100/health 180 || return 1
   elif [ "$rollback_mode" = "split" ]; then
     backend_compose up -d postgres redis || return 1
     wait_for_health gps-postgres 180 || return 1
     wait_for_health gps-redis 180 || return 1
     run_bootstrap || return 1
-    backend_compose up -d "${BACKEND_RUNTIME_SERVICES[@]}" || return 1
+    backend_compose up -d "${BACKEND_APPLICATION_SERVICES[@]}" || return 1
     verify_split_backend || return 1
   else
     echo "❌ Unknown rollback mode: $rollback_mode"
@@ -303,6 +331,7 @@ rollback_backend() {
 }
 
 deploy_backend() {
+  gps_runtime_lock
   prepare_backend_env
   preflight_backend
   create_runtime_backup
@@ -319,6 +348,7 @@ deploy_backend() {
   fi
 
   echo "✅ GPS split backend is healthy"
+  flock -u "$GPS_RUNTIME_LOCK_FD"
 }
 
 deploy_component() {
@@ -392,6 +422,7 @@ case "$COMMAND" in
     show_logs "$@"
     ;;
   rollback)
+    gps_runtime_lock
     prepare_backend_env
     rollback_backend
     ;;

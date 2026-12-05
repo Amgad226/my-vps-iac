@@ -1,5 +1,21 @@
 # GPS production operations
 
+## Database backups and laptop sync
+
+See [backup/README.md](backup/README.md) for daily encrypted PostgreSQL backups
+to R2 and one-command production-to-local sync. The backup CLI and deployment
+runner share the PostgreSQL dump function and an operation lock, preventing a
+scheduled dump from overlapping deployment migrations. The daily system is
+configured separately from the local pre-deployment PostgreSQL/Redis snapshots.
+
+```bash
+# Laptop: create a production snapshot and restore it into a new local database
+bash projects/gps/backup/gps-db.sh sync --fresh
+
+# Laptop: restore an existing snapshot without contacting the VPS
+bash projects/gps/backup/gps-db.sh restore --latest
+```
+
 The GPS backend runs one responsibility per container. GitLab builds and pushes
 `registry.gitlab.com/amgad226/gps-backend/backend:main`; production deployment is
 started manually over SSH. GitLab never receives VPS credentials.
@@ -22,6 +38,12 @@ bash ./projects/gps/run_gps.sh rollback
 rollback, pulls `backend:main`, runs the one-shot bootstrap migration, starts the
 split services, and waits for health checks. A backend failure triggers an
 automatic rollback.
+
+The application roles start and become healthy before the `gps-edge` Nginx
+container is force-recreated. This is intentional: Nginx resolves Docker service
+names at startup, so recreating the edge prevents it from retaining an old API
+container IP after an image update. The final end-to-end `/health` probe retries
+for up to two minutes and prints the edge logs if it still fails.
 
 The first deployment can roll back to the legacy monolith through
 `docker-compose.legacy.yml`. Later deployments roll back to the preceding split

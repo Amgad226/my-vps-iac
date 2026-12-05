@@ -1,0 +1,36 @@
+#!/bin/bash
+set -e
+# -------------------------------
+# Determine script directory
+# -------------------------------
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PROJECT_ROOT="$SCRIPT_DIR"
+
+
+
+# -------------------------------
+# Copy env file from secrets
+# -------------------------------
+REAL_USER="${SUDO_USER:-$USER}"
+if [ "$REAL_USER" = "root" ]; then
+  REAL_USER="admin"
+fi
+SECRETS_FOLDER="/home/$REAL_USER/secrets"
+
+if [ -f "$SECRETS_FOLDER/monitoring.env" ]; then
+    cp "$SECRETS_FOLDER/monitoring.env" "$PROJECT_ROOT/.env"
+    echo "✅ Copied $SECRETS_FOLDER/monitoring.env to $PROJECT_ROOT/.env"
+else
+    echo "❌ No env file found at $SECRETS_FOLDER/monitoring.env"
+    exit 1
+fi
+
+
+
+# -------------------------------
+# Check for docker-compose.yml
+# -------------------------------
+COMPOSE_FILE="$PROJECT_ROOT/docker-compose.yml"
+docker compose -f "$COMPOSE_FILE" up -d
+
+echo "✅ Monitoring stack is running!"
