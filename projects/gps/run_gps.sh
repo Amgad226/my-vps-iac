@@ -8,6 +8,10 @@ BACKEND_COMPOSE_FILE="$BACKEND_DIR/docker-compose.yml"
 LEGACY_COMPOSE_FILE="$BACKEND_DIR/docker-compose.legacy.yml"
 BACKEND_IMAGE="registry.gitlab.com/amgad226/gps-backend/backend:main"
 
+# Shared PostgreSQL dump primitive and lock; no R2 dependencies for deployment.
+# shellcheck source=projects/gps/backup/lib.sh
+source "$SCRIPT_DIR/backup/lib.sh"
+
 REAL_USER="${SUDO_USER:-$USER}"
 if [ "$REAL_USER" = "root" ]; then
   REAL_USER="admin"
@@ -155,7 +159,7 @@ create_runtime_backup() {
 
   if container_running gps-postgres; then
     echo "📦 Creating PostgreSQL backup..."
-    docker exec gps-postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$backup_dir/postgres.dump"
+    (umask 077; gps_pg_dump > "$backup_dir/postgres.dump")
     test -s "$backup_dir/postgres.dump"
     docker exec -i gps-postgres pg_restore --list < "$backup_dir/postgres.dump" >/dev/null
   fi
@@ -327,6 +331,7 @@ rollback_backend() {
 }
 
 deploy_backend() {
+  gps_runtime_lock
   prepare_backend_env
   preflight_backend
   create_runtime_backup
@@ -343,6 +348,7 @@ deploy_backend() {
   fi
 
   echo "✅ GPS split backend is healthy"
+  flock -u "$GPS_RUNTIME_LOCK_FD"
 }
 
 deploy_component() {
@@ -416,6 +422,7 @@ case "$COMMAND" in
     show_logs "$@"
     ;;
   rollback)
+    gps_runtime_lock
     prepare_backend_env
     rollback_backend
     ;;

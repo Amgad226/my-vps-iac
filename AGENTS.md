@@ -82,6 +82,7 @@ Internet
 | `install/tree.sh` | Installs `tree`. |
 | `install/nginx.sh` | Installs Nginx. |
 | `install/certbot.sh` | Installs Certbot + Nginx plugin. |
+| `install/backup.sh` | Installs age, AWS CLI, jq and missing shell utilities for GPS backups; can also prepare a Linux/WSL laptop. |
 | `firewall/ufw.sh` | UFW helpers: `setup_firewall_strict` (resets UFW, denies incoming, allows SSH) and `open_port_if_needed`. |
 | `login/ghcr.sh` | Logs Docker into GHCR using the PAT stored in `/home/admin/secrets/PAT_SECRET`. Hardcoded user `Amgad226`. |
 | `login/gitlab.sh` | Logs Docker into GitLab Container Registry using the token stored in `/home/admin/secrets/GITLAB_TOKEN`. Hardcoded user `Amgad226`. |
@@ -94,6 +95,7 @@ Internet
 | `scripts/secrets/validate-secrets.sh` | Validates that `/home/admin/secrets` contains every secret env file and registry token used by the projects. |
 | `scripts/secrets/validate-sqllite-databases.sh` | Validates `~/sqlite-databases/map-trips/file.db` and sets `chmod 777`. |
 | `projects/` | One directory per service. Each contains a `docker-compose.yml` and a `run_*.sh` wrapper that copies its env from `/home/admin/secrets`. `projects/gps` has separate `backend/` (edge + split application roles + Postgres + Redis), `dashboard/`, `mobile/`, and `landing-page/` directories. |
+| `projects/gps/backup/` | GPS PostgreSQL-only backup/sync CLI, shared helpers, setup script, configuration examples, laptop-only Compose and integration tests. `setup.sh` writes the systemd units directly; separate template files were removed. The env examples contain essential settings; optional defaults are documented in the README. |
 | `hooks/pre-commit` | Git hook that blocks `docker-compose*.yml` port lines not bound to `127.0.0.1`. `projects/wg-easy/docker-compose.yml` is excluded because WireGuard must bind to the host interface. Pass `--fix` to auto-correct. |
 
 ### Script categories
@@ -122,6 +124,7 @@ Internet
    - `GITLAB_TOKEN` — GitLab Personal Access Token for the GitLab Container Registry.
    - `source-safe.env`, `map-trips.env`, `portfolio.env`, `image-compressor.env`, `wg.env`
    - GPS: `gps-backend.env`, `gps-dashboard.env`
+   - GPS daily backups (opt-in): `gps-backup.env`, based on `projects/gps/backup/server.env.example`; contains R2 object credentials and an age **public** recipient. Never put the private decryption key on the VPS.
    - York envs: `york-certificate.env`, `york-nest.env`, `york-next.env`, `york-staging-nest.env`, `york-v1.env`
 2. Create `/home/admin/sqlite-databases/` and provide:
    - `map-trips/file.db`
@@ -159,6 +162,13 @@ sudo bash ./init.sh
    - Runs the project’s `run_*.sh` (copies env from `/home/admin/secrets`, pulls image, starts container).
 8. Runs `nginx/setup_nginx.sh` if selected.
 
+When GPS is selected and `gps-backup.env` exists, `init.sh` also runs
+`projects/gps/backup/setup.sh` after GPS deployment to install dependencies and
+enable the daily timer. `GPS_BACKUP_ENABLED=true` requires the config;
+`false` skips setup without disabling an existing timer. R2 bucket, credentials
+and lifecycle policy are provisioned separately. On an existing VPS use the
+standalone backup setup, not `init.sh`, to avoid resetting UFW.
+
 ### Security hardening performed
 
 - UFW default-deny incoming.
@@ -181,6 +191,7 @@ All runtime `.env` files are **stored in `/home/admin/secrets/`** and copied int
 | `/home/admin/secrets/wg.env` | `projects/wg-easy/.env` | WireGuard |
 | `/home/admin/secrets/gps-backend.env` | `projects/gps/backend/.env` | GPS Backend |
 | `/home/admin/secrets/gps-dashboard.env` | `projects/gps/dashboard/.env` | GPS Dashboard |
+| `/home/admin/secrets/gps-backup.env` | Read directly by the backup CLI/systemd service (no app-container copy) | GPS PostgreSQL backup settings, schedule and R2 object credentials; mode 600 |
 | `/home/admin/secrets/source-safe.env` | `projects/source-safe/.env` | Source Safe |
 | `/home/admin/secrets/map-trips.env` | `projects/map-trips/.env` | Map Trips |
 | `/home/admin/secrets/york-certificate.env` | `projects/york/docker/certificate/.env` | York Certificate |
@@ -247,6 +258,11 @@ The old `envs/` folder has been removed. `.env` files are gitignored so they are
   - Mobile: `https://amjad.cloud/gps-mobile`, `https://app-gps.amjad.cloud`, and `https://app.weenha.com`
   - Landing Page: `https://weenha.com`
 - **Deps:** `gps-backend.env` and `gps-dashboard.env` copied from `/home/admin/secrets`.
+- **Daily database backup:** `projects/gps/backup/gps-db.sh backup` runs as the Docker-capable `admin` user, compresses PostgreSQL with `pg_dump -Fc`, encrypts through `age` to a public recipient, and uploads to private R2 Standard storage. A JSON manifest is published last; only committed backups are listed/restored. R2 lifecycle defaults to 14 days and is applied separately using an administrative AWS CLI profile.
+- **Schedule:** `gps-db-backup.timer` defaults to 03:00 Asia/Damascus with `Persistent=true`; `setup.sh` installs/updates the timer without touching UFW, Nginx or app containers. Changing schedule requires rerunning setup; changing retention requires reapplying the cloud policy. A missed timer can execute immediately when enabled.
+- **Concurrency:** deployment, manual image rollback and database backup share `/home/<user>/backups/gps/.operation.lock`. The shared `backup/lib.sh` provides PostgreSQL dump logic; deployment backups remain local and do not require age/R2.
+- **Laptop sync:** `gps-db.sh sync --fresh` creates one remote backup over verified SSH and restores that exact ID; `restore --latest` / `restore --backup ID` uses R2 without the VPS. Local settings/private key live outside Git under `~/.config/gps-backup/`. The optional `backup/docker-compose.local.yml` is laptop-only, on `127.0.0.1:15435`, and must never be added to VPS startup.
+- **Restore safeguards:** explicit local Docker Unix socket, opt-in container label, matching actual PostgreSQL major/PostGIS versions, authenticated decryption before SQL, new `gps_restore_*` database only, transactional restore without source ownership/grants. It never switches the app automatically or overwrites an existing DB. Development integrations must be disabled before using production data. The production `17-master` tag is mutable; select/pin a compatible local image.
 
 ### WireGuard / wg-easy (`projects/wg-easy/`)
 - **Purpose:** VPN server and web UI.
@@ -380,7 +396,10 @@ GPS backend edge port `3100`, Mobile port `9200`, and Landing Page port `9300` a
 ### Backups
 
 - SQLite databases in `/home/admin/sqlite-databases/` should be backed up.
-- Docker volumes (`postgres_data`, `redis_data`, `mysql_data`, `certificate_db_data`, etc.) are not automatically backed up by these scripts.
+- GPS PostgreSQL supports opt-in daily encrypted logical backups to R2; this is not a volume backup, Redis snapshot, cluster-role backup or PITR. Verify a real restore before production activation. A daily schedule can lose approximately 24 hours of changes when healthy.
+- Other Docker volumes (`postgres_data`, `redis_data`, `mysql_data`, `certificate_db_data`, etc.) have no scheduled backups. GPS still takes local PostgreSQL/Redis snapshots before deployment, outside R2 retention; its image rollback does not automatically restore data.
+- GPS server backup state/logs are under `/home/<user>/backups/gps/r2`; failed encrypted uploads can be retried by ID and are bounded by `MAX_PENDING_MB` / `PENDING_RETENTION_DAYS`. Daily job results also go to journald. `gps-db.sh status` checks remote freshness and fails after `STALE_AFTER_HOURS` (26 by default); no external notification service is configured.
+- Apply retention with `gps-db.sh lifecycle --apply --admin-profile r2-admin`; daily credentials must not be administrative. Native R2 expiry continues during server outages, so check backup freshness. Keep an independent recovery copy of the age private key. See `projects/gps/backup/README.md` for limits, diagnostics and rollout commands.
 
 ### Monitoring
 

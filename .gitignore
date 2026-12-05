@@ -7,3 +7,10 @@ envs/
 
 # Runtime SQLite data must never be tracked in IaC.
 projects/portfolio/database.sqlite
+
+# Database backup material and encryption identities (templates stay tracked).
+*.dump
+*.dump.age
+*.partial
+*.agekey
+projects/gps/backup/identity.txt

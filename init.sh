@@ -150,6 +150,24 @@ echo ""
 source ./scripts/secrets/validate-secrets.sh
 source ./scripts/secrets/validate-sqllite-databases.sh
 validate_secrets
+if $RUN_GPS; then
+  # Secrets opt in automatically on fresh provisioning; explicit true fails
+  # closed if configuration is missing, false skips setup without disabling
+  # an already installed timer. Never reset UFW just to install backups.
+  case "${GPS_BACKUP_ENABLED:-auto}" in
+    true) SETUP_GPS_BACKUP=true ;;
+    false) SETUP_GPS_BACKUP=false ;;
+    auto)
+      SETUP_GPS_BACKUP=false
+      [[ ! -f "$SECRETS_FOLDER/gps-backup.env" ]] || SETUP_GPS_BACKUP=true ;;
+    *) echo 'GPS_BACKUP_ENABLED must be auto, true or false' >&2; exit 1 ;;
+  esac
+  if $SETUP_GPS_BACKUP; then
+    [[ -f "$SECRETS_FOLDER/gps-backup.env" ]] || { echo 'Missing gps-backup.env' >&2; exit 1; }
+  else
+    echo 'GPS R2 backups not configured; see projects/gps/backup/README.md'
+  fi
+fi
 validate_sqllite_databases
 source ./install/git.sh
 source ./install/docker.sh
@@ -190,6 +208,9 @@ if $RUN_GPS; then
   open_port_if_needed 9100
   open_port_if_needed 5220
   bash ./projects/gps/run_gps.sh
+  if $SETUP_GPS_BACKUP; then
+    bash ./projects/gps/backup/setup.sh
+  fi
 fi
 
 if $RUN_WG; then

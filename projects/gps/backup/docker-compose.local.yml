@@ -1,0 +1,23 @@
+# Development workstation only; never included by init.sh or run_gps.sh.
+name: gps-db-local
+services:
+  postgres:
+    image: ${LOCAL_POSTGIS_IMAGE:-postgis/postgis:17-master}
+    container_name: ${LOCAL_POSTGRES_CONTAINER:-gps-db-local}
+    labels:
+      cloud.amjad.gps.restore-target: local-only
+    ports:
+      - "127.0.0.1:${LOCAL_POSTGRES_PORT:-15435}:5432"
+    environment:
+      POSTGRES_USER: gps_local
+      POSTGRES_PASSWORD: ${LOCAL_POSTGRES_PASSWORD:?Set a local database password}
+      POSTGRES_DB: postgres
+    volumes:
+      - local_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gps_local -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+volumes:
+  local_postgres_data:

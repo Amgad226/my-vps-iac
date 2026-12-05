@@ -1,5 +1,21 @@
 # GPS production operations
 
+## Database backups and laptop sync
+
+See [backup/README.md](backup/README.md) for daily encrypted PostgreSQL backups
+to R2 and one-command production-to-local sync. The backup CLI and deployment
+runner share the PostgreSQL dump function and an operation lock, preventing a
+scheduled dump from overlapping deployment migrations. The daily system is
+configured separately from the local pre-deployment PostgreSQL/Redis snapshots.
+
+```bash
+# Laptop: create a production snapshot and restore it into a new local database
+bash projects/gps/backup/gps-db.sh sync --fresh
+
+# Laptop: restore an existing snapshot without contacting the VPS
+bash projects/gps/backup/gps-db.sh restore --latest
+```
+
 The GPS backend runs one responsibility per container. GitLab builds and pushes
 `registry.gitlab.com/amgad226/gps-backend/backend:main`; production deployment is
 started manually over SSH. GitLab never receives VPS credentials.
