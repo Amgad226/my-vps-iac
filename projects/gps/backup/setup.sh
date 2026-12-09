@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=projects/gps/backup/lib.sh
 source "$SCRIPT_DIR/lib.sh"
+
+if [[ $# == 1 && $1 == --bash-alias ]]; then
+  [[ $EUID != 0 ]] || gps_die 'Run alias setup as the user who will use gps-db'
+  [[ -r "$SCRIPT_DIR/gps-db.sh" ]] || gps_die 'Cannot read gps-db.sh in this checkout'
+  ALIASES_FILE="$HOME/.bash_aliases"
+  printf -v GPS_DB_ALIAS 'alias gps-db=%q' "bash $(printf '%q' "$SCRIPT_DIR/gps-db.sh")"
+  if ! grep -Fxq -- "$GPS_DB_ALIAS" "$ALIASES_FILE" 2>/dev/null; then
+    printf '\n%s\n' "$GPS_DB_ALIAS" >> "$ALIASES_FILE"
+  fi
+  printf 'GPS backup alias configured in %s\n' "$ALIASES_FILE"
+  exit 0
+fi
+
 # shellcheck source=install/backup.sh
 source "$SCRIPT_DIR/../../../install/backup.sh"
 
-[[ $# == 0 ]] || gps_die 'Usage: sudo bash projects/gps/backup/setup.sh'
+[[ $# == 0 ]] || gps_die 'Usage: sudo bash projects/gps/backup/setup.sh or bash projects/gps/backup/setup.sh --bash-alias'
 [[ $EUID == 0 ]] || gps_die 'Setup needs root to install packages and systemd units'
 gps_runtime_user
 CONFIG_FILE="$GPS_RUNTIME_HOME/secrets/gps-backup.env"

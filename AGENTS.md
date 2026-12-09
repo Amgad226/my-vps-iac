@@ -475,6 +475,7 @@ docker system prune -a --volumes
 - **Avoid destructive changes** unless explicitly requested. `setup_firewall_strict` resets UFW — call it only during intentional reprovisioning.
 - **Update `AGENTS.md`** after every critical infrastructure modification (new services, removed services, port changes, firewall/SSH/VPN changes, deployment flow changes, new scripts, env/secrets changes).
 - **Prefer automation over manual server changes.** If you change something on the server, mirror it in the repo.
+- **Deploy VPS changes from GitHub.** Commit and push changes to this repository, then pull the updated branch on the VPS. For changes outside the checkout, run the relevant setup script from the pulled checkout.
 - **Run `nginx/setup_nginx.sh`** after any change to `nginx/config/projects.env` or project ports/paths.
 - **Run the pre-commit hook** (`cp hooks/pre-commit .git/hooks/pre-commit`) to enforce localhost Docker port binding (except WireGuard).
 - **Explain the impact** of critical changes in your response and in `AGENTS.md`.

@@ -11,7 +11,7 @@ replication or point-in-time recovery. Keep the existing secrets separately.
 | --- | --- |
 | `gps-db.sh` | Commands: backup, retry-upload, list, status, restore, sync, lifecycle |
 | `lib.sh` | Small shared helpers: config, locking, PostgreSQL, R2 and validation |
-| `setup.sh` | Installs dependencies, writes the systemd service/timer directly and enables the daily schedule on the VPS |
+| `setup.sh` | Sets up the daily schedule on the VPS or installs the Bash alias with `--bash-alias` |
 | `server.env.example` | Server settings, schedule, limits and R2 credentials |
 | `client.env.example` | Laptop settings, read-only credentials and local DB |
 | `docker-compose.local.yml` | Optional isolated PostGIS database on the laptop |
@@ -249,25 +249,39 @@ just to add backups on an existing VPS: it resets UFW. Use `setup.sh` directly.
 
 ## Daily commands
 
-Run these from the laptop repository root:
+### Bash shortcut
+
+From the repository root on either machine, install the `gps-db` alias for that
+checkout and load it into the current Bash session. Run this as your regular
+user on the laptop and as `admin` on the VPS.
+
+```bash
+bash projects/gps/backup/setup.sh --bash-alias
+source ~/.bash_aliases
+```
+
+When `~/.bashrc` sources `~/.bash_aliases`, new terminals load it automatically.
+The alias accepts the same arguments as `gps-db.sh` and works from any directory.
+
+On the laptop:
 
 ```bash
 # New production backup, then restore that exact backup locally
-bash projects/gps/backup/gps-db.sh sync --fresh
+gps-db sync --fresh
 
 # Existing backups, oldest completion first
-bash projects/gps/backup/gps-db.sh list
-bash projects/gps/backup/gps-db.sh restore --backup BACKUP_ID
-bash projects/gps/backup/gps-db.sh restore --latest
+gps-db list
+gps-db restore --backup BACKUP_ID
+gps-db restore --latest
 
 # Optional explicit NEW local database name
-bash projects/gps/backup/gps-db.sh restore --latest --database gps_restore_debug
+gps-db restore --latest --database gps_restore_debug
 
 # Returns nonzero if no successful backup exists or it is older than 26 hours
-bash projects/gps/backup/gps-db.sh status
+gps-db status
 
 # Use a different private config file (option comes before the command)
-bash projects/gps/backup/gps-db.sh --config /absolute/path/client.env list
+gps-db --config /absolute/path/client.env list
 ```
 
 `sync --fresh` uses SSH only to run `backup` and retrieve the exact ID. Downloads
@@ -275,11 +289,12 @@ come directly from R2. `restore`, `list` and `status` work even when the VPS is 
 SSH never disables host key verification. An interrupted SSH session can still
 leave a completed remote backup; use `list` before creating another one.
 
-On the VPS, retry a failed upload without dumping the database again:
+On the VPS:
 
 ```bash
-bash projects/gps/backup/gps-db.sh retry-upload --backup BACKUP_ID
-bash projects/gps/backup/gps-db.sh --config /home/admin/secrets/gps-backup.env status
+gps-db backup
+gps-db retry-upload --backup BACKUP_ID
+gps-db --config /home/admin/secrets/gps-backup.env status
 ```
 
 ## Limits, logs and failures
