@@ -1,8 +1,15 @@
+x-logging: &bounded-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 x-backend-common: &backend-common
   image: registry.gitlab.com/amgad226/gps-backend/backend:main
   env_file:
     - .env
   restart: always
+  logging: *bounded-logging
   networks:
     - gps-network
   depends_on:
@@ -23,6 +30,7 @@ services:
     image: nginx:1.27-alpine
     container_name: gps-edge
     restart: always
+    logging: *bounded-logging
     ports:
       - "127.0.0.1:3100:3000"
     volumes:
@@ -39,7 +47,7 @@ services:
     networks:
       - gps-network
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/edge-health"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -52,6 +60,7 @@ services:
     env_file:
       - .env
     restart: "no"
+    logging: *bounded-logging
     depends_on:
       postgres:
         condition: service_healthy
@@ -78,7 +87,7 @@ services:
           "-e",
           "require('http').get('http://127.0.0.1:3000/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
         ]
-      interval: 15s
+      interval: 30s
       timeout: 5s
       retries: 5
       start_period: 30s
@@ -176,6 +185,7 @@ services:
     <<: *backend-common
     container_name: gps-demo-simulator
     restart: unless-stopped
+    logging: *bounded-logging
     command: ["node", "dist/src/modules/simulation/index.js"]
     environment:
       SIMULATION_ENABLED: "true"
@@ -197,6 +207,7 @@ services:
     image: postgis/postgis:17-master
     container_name: gps-postgres
     restart: always
+    logging: *bounded-logging
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5435}:5432"
     environment:
@@ -224,6 +235,7 @@ services:
     image: redis:7-alpine
     container_name: gps-redis
     restart: always
+    logging: *bounded-logging
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     ports:
       - "127.0.0.1:${REDIS_PORT:-6381}:6379"

@@ -80,3 +80,36 @@ same path; it is now ignored by Git.
 
 Port `3100` must not have a public UFW rule. The deploy script removes the old
 rule when passwordless sudo is available.
+
+## HTTP performance and verification
+
+The GPS edge rejects normalized dotenv/repository/PHP/WordPress scanner paths
+before they reach Express. JSON access logs expose route groups, response body
+bytes, status, total/upstream time and blocked status; they omit raw paths,
+query strings, headers and bodies. Log rotation is 10 MiB × 3 files per backend
+stack container. Existing host Nginx/error log policies are separate.
+
+Container liveness uses `/edge-health` on Nginx. API `/health` still checks the
+database and Redis every 30 seconds, and deployment still checks it through the
+edge. An edge container being healthy alone does not imply healthy dependencies.
+
+The host proxy overwrites GPS forwarding headers with its resolved peer IP.
+For a Cloudflare-proxied domain, verify host `real_ip` trust against current
+Cloudflare ingress CIDRs before relying on end-client IP attribution. This
+change does not introduce Cloudflare-only ingress rules or new login throttles.
+
+```bash
+# Local, disposable mock-upstream regression (requires Docker and Python 3)
+python3 projects/gps/tests/validate-http-edge.py
+
+# Render only: no host configuration, reload, static-file sync or Certbot actions
+NGINX_RENDER_ONLY=true NGINX_OUTPUT_FILE=/tmp/vps-projects.conf bash nginx/setup_nginx.sh
+
+# Deployed host: read-only capacity snapshot during representative load
+bash projects/gps/inspect-performance.sh
+```
+
+Apply via the normal Git pull/deploy flow, then run `bash nginx/setup_nginx.sh`
+for the host header changes. No new secrets or database migrations are needed.
+Do not rerun `init.sh` for this update. Rolling back application images does not
+restore the previous Nginx/Compose files; revert those through Git as well.

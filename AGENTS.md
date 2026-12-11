@@ -479,3 +479,12 @@ docker system prune -a --volumes
 - **Run `nginx/setup_nginx.sh`** after any change to `nginx/config/projects.env` or project ports/paths.
 - **Run the pre-commit hook** (`cp hooks/pre-commit .git/hooks/pre-commit`) to enforce localhost Docker port binding (except WireGuard).
 - **Explain the impact** of critical changes in your response and in `AGENTS.md`.
+
+## GPS HTTP performance controls (December 10)
+
+- GPS backend Compose rotates `json-file` logs at 10 MiB × 3 per container. Existing CPU/RAM limits and Redis AOF/noeviction policy remain unchanged.
+- `gps-edge` rejects normalized high-confidence scanner namespaces with 404, and emits bounded-route JSON byte/timing/status metrics without raw paths/query strings. Its container probe is local `/edge-health`; API PostgreSQL/Redis readiness remains `/health` at 30 seconds. Worker heartbeat semantics and the runner's final end-to-end health probe are unchanged.
+- `nginx/setup_nginx.sh` replaces forwarding headers with `$remote_addr` only for GPS backend port 3100. Cloudflare client-IP restoration still requires independently verified host real-IP trust; do not accept arbitrary `CF-Connecting-IP` headers or change tracker port 5220.
+- `NGINX_RENDER_ONLY=true NGINX_OUTPUT_FILE=/tmp/vps-projects.conf bash nginx/setup_nginx.sh` renders without copying host assets/config, restarting Nginx or running Certbot. Normal invocation still applies the generated configuration.
+- `python3 projects/gps/tests/validate-http-edge.py` validates edge filters/routes/forwarding in disposable localhost-only Docker containers with mock upstreams. `bash projects/gps/inspect-performance.sh` is a read-only deployed-host capacity snapshot: Docker resource/restart state, DB connection/wait aggregates and Redis memory/persistence/stats; no SQL text or credentials are printed.
+- Roll out via the normal committed/pushed/pulled IaC flow, GPS deploy and host Nginx setup. No new env secrets or migrations are required. No production deployment was performed during local implementation. Image rollback alone does not revert Nginx/Compose changes; restore the corresponding IaC config too.

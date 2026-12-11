@@ -45,11 +45,13 @@ if [ ! -d "$WEB_SRC_DIR" ]; then
   exit 1
 fi
 
-echo "📦 Syncing static assets..."
-$SUDO mkdir -p "$WEB_ROOT"
-$SUDO cp -a "$WEB_SRC_DIR/." "$WEB_ROOT/"
+if [ "${NGINX_RENDER_ONLY:-false}" != "true" ]; then
+  echo "📦 Syncing static assets..."
+  $SUDO mkdir -p "$WEB_ROOT"
+  $SUDO cp -a "$WEB_SRC_DIR/." "$WEB_ROOT/"
+fi
 
-OUT_CONF="$SCRIPT_DIR/projects.conf"
+OUT_CONF="${NGINX_OUTPUT_FILE:-$SCRIPT_DIR/projects.conf}"
 TMP_CONF="$(mktemp)"
 
 # ==============================================================================
@@ -113,8 +115,20 @@ while IFS="|" read -r name path port flags; do
 
   echo "📦 Adding $name → $path → $port"
 
+  # GPS has an internal preserving hop. Replace untrusted client headers here.
+  # If Cloudflare is used, configure real_ip from its verified CIDRs first;
+  # never trust CF-Connecting-IP from arbitrary peers.
+  FORWARDED_FOR='$proxy_add_x_forwarded_for'
+  if [ "$port" = "3100" ]; then
+    FORWARDED_FOR='$remote_addr'
+  fi
+
   EXTRA_CONF=""
-  if [[ "$flags" == *"large"* ]]; then
+  # Match gps-edge: up to three 10 MiB photos plus multipart fields.
+  # Keep the application per-file limit; do not enable the 1 GiB preset.
+  if [ "$port" = "3100" ]; then
+    EXTRA_CONF="        client_max_body_size 40m;"
+  elif [[ "$flags" == *"large"* ]]; then
     EXTRA_CONF="        client_max_body_size 1G;
         proxy_read_timeout 300s;
         proxy_connect_timeout 300s;
@@ -131,7 +145,7 @@ while IFS="|" read -r name path port flags; do
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $FORWARDED_FOR;
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header X-Forwarded-Prefix $path;
         proxy_set_header Upgrade \$http_upgrade;
@@ -174,8 +188,20 @@ while IFS="|" read -r name path port flags; do
 
   SUBDOMAIN="$name.$BASE_DOMAIN"
 
+  # GPS has an internal preserving hop. Replace untrusted client headers here.
+  # If Cloudflare is used, configure real_ip from its verified CIDRs first;
+  # never trust CF-Connecting-IP from arbitrary peers.
+  FORWARDED_FOR='$proxy_add_x_forwarded_for'
+  if [ "$port" = "3100" ]; then
+    FORWARDED_FOR='$remote_addr'
+  fi
+
   EXTRA_CONF=""
-  if [[ "$flags" == *"large"* ]]; then
+  # Match gps-edge: up to three 10 MiB photos plus multipart fields.
+  # Keep the application per-file limit; do not enable the 1 GiB preset.
+  if [ "$port" = "3100" ]; then
+    EXTRA_CONF="        client_max_body_size 40m;"
+  elif [[ "$flags" == *"large"* ]]; then
     EXTRA_CONF="        client_max_body_size 1G;
         proxy_read_timeout 300s;
         proxy_connect_timeout 300s;
@@ -195,7 +221,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $FORWARDED_FOR;
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -239,8 +265,20 @@ while IFS="|" read -r domain port cert_name flags; do
 
   echo "🌐 Adding custom domain $domain → $port"
 
+  # GPS has an internal preserving hop. Replace untrusted client headers here.
+  # If Cloudflare is used, configure real_ip from its verified CIDRs first;
+  # never trust CF-Connecting-IP from arbitrary peers.
+  FORWARDED_FOR='$proxy_add_x_forwarded_for'
+  if [ "$port" = "3100" ]; then
+    FORWARDED_FOR='$remote_addr'
+  fi
+
   EXTRA_CONF=""
-  if [[ "$flags" == *"large"* ]]; then
+  # Match gps-edge: up to three 10 MiB photos plus multipart fields.
+  # Keep the application per-file limit; do not enable the 1 GiB preset.
+  if [ "$port" = "3100" ]; then
+    EXTRA_CONF="        client_max_body_size 40m;"
+  elif [[ "$flags" == *"large"* ]]; then
     EXTRA_CONF="        client_max_body_size 1G;
         proxy_read_timeout 300s;
         proxy_connect_timeout 300s;
@@ -260,7 +298,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $FORWARDED_FOR;
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -282,6 +320,10 @@ done < "$CUSTOM_DOMAINS_FILE"
 
 mv "$TMP_CONF" "$OUT_CONF"
 chmod 0644 "$OUT_CONF"
+if [ "${NGINX_RENDER_ONLY:-false}" = "true" ]; then
+  echo "Rendered Nginx configuration: $OUT_CONF"
+  exit 0
+fi
 
 # ==============================================================================
 # 2. Generate Dynamic Dashboard
